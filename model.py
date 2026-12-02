@@ -1,15 +1,54 @@
 # -*- coding: utf-8 -*-
-"""DINOv2 冻结特征提取器（V1 基线共用）。
+"""特征提取器（两种骨干，供不同版本共用）。
 
-- 输入任意尺寸 RGB/BGR 图，长边缩到 long_edge（默认 518=37*14），短边取 14 的倍数；
-- 取多层 patch token，逐层 L2 归一化后拼接（RAD 风格）；
-- 输出 (B, N, D*k) 特征与网格形状 (gh, gw)。
+- DinoV3Extractor : DINOv3 ViT-B/16，timm 直连 + 本地 safetensors（绕过 hub gated）。
+                    供 baseline.py / v2.py / v3.py / tune.py / full_eval.py 使用。
+- DinoExtractor   : DINOv2 ViT-B/14（HF transformers），多层 patch token 拼接 + L2 归一化。
+                    供 qizhi_v1/ 下的统一库方案使用。
 """
 import os
 
 import cv2
 import numpy as np
 import torch
+
+
+# ────────────────────────── DINOv3 (timm) ──────────────────────────
+# 注意：timm / torchvision 按需导入。只用 DINOv2/HF 路径（build_bank.py / infer*.py）
+# 时无需安装这两个包。
+
+def build_dinov3_vitb16(weights_path, device="cuda"):
+    from timm.models.eva import vit_base_patch16_dinov3
+    m = vit_base_patch16_dinov3(pretrained=False, num_classes=0)
+    from safetensors.torch import load_file
+    sd = load_file(weights_path)
+    r = m.load_state_dict(sd, strict=False)
+    assert len(r.missing_keys) == 0 and len(r.unexpected_keys) == 0
+    return m.to(device).eval()
+
+
+class DinoV3Extractor:
+    PATCH = 16
+
+    def __init__(self, weights_path, device="cuda", img_size=512):
+        from torchvision import transforms
+        self.device = device
+        self.img_size = img_size
+        self.model = build_dinov3_vitb16(weights_path, device)
+        self.tf = transforms.Compose([
+            transforms.Resize((img_size, img_size), antialias=True),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+        ])
+
+    @torch.no_grad()
+    def extract(self, batch):
+        """batch: (B,3,H,W) normalized. Returns (B,N,D) patch tokens without cls/reg."""
+        feats = self.model.forward_features(batch.to(self.device, non_blocking=True))
+        return feats[:, 5:, :]
+
+
+# ────────────────────────── DINOv2 (HF) ──────────────────────────
 
 IMNET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMNET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -22,9 +61,7 @@ def resolve_model_dir(path):
         return path
     subs = [d for d in sorted(os.listdir(path))
             if os.path.isfile(os.path.join(path, d, "config.json"))]
-    if len(subs) == 1:
-        return os.path.join(path, subs[0])
-    if len(subs) > 1:
+    if len(subs) >= 1:
         return os.path.join(path, subs[0])
     raise FileNotFoundError(f"no HF model dir (config.json) under {path}")
 
@@ -80,7 +117,6 @@ class DinoExtractor:
 
 def list_images(root):
     """递归列出图像文件（相对路径）。"""
-    import os
     exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
     out = []
     for dp, _, fns in os.walk(root):

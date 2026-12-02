@@ -28,7 +28,7 @@ def list_raw(root):
     return out
 
 
-def global_scale(raw, cue, n_sample=20000, q=0.999, seed=0):
+def global_scale(raw, cue, n_sample=20000, q=0.999, seed=0, eps=1e-6):
     """跨所有类采样 patch 值 → p99.9 作为该线索的全局尺度（类无关）。"""
     rng = np.random.default_rng(seed)
     vals = []
@@ -37,7 +37,7 @@ def global_scale(raw, cue, n_sample=20000, q=0.999, seed=0):
             vals.append(np.load(os.path.join(d, fn))[cue].ravel()[::7])
     vals = np.concatenate(vals)
     vals = vals[rng.choice(len(vals), min(len(vals), n_sample * 7), replace=False)]
-    return float(np.quantile(vals, q))
+    return max(float(np.quantile(vals, q)), eps)  # eps 防止退化数据下 scale=0 → nan
 
 
 def log_map(a, scale, k=10.0, m=4.0):
@@ -90,8 +90,15 @@ def build_with_sizes(raw, weights, scales, out, sigma):
         os.makedirs(mdir, exist_ok=True)
         predj = {}
         for fn in sorted(os.listdir(d)):
+            if not fn.endswith(".npz"):
+                continue
             z = np.load(os.path.join(d, fn))
-            key = "test/" + fn.replace(".npz", ".png")
+            stem = fn[:-4]
+            # 从 meta 中按 stem 找真实 key（测试图扩展名可能不是 .png）
+            cands = [k for k in meta if k.startswith("test/") and k.rsplit(".", 1)[0] == "test/" + stem]
+            if not cands:
+                continue
+            key = cands[0]
             h, w = meta[key]["hw"]
             s512 = 512.0 / max(h, w)
             th, tw = max(1, int(round(h * s512))), max(1, int(round(w * s512)))
@@ -105,9 +112,10 @@ def build_with_sizes(raw, weights, scales, out, sigma):
                 maps = w * lm if maps is None else maps + w * lm
                 score += w * s
             tot = sum(weights.values())
-            maps = np.clip(maps / tot, 0, 1).astype(np.float16)
-            np.save(os.path.join(mdir, fn), maps)
-            predj[key] = {"anomaly_score": float(np.clip(score / tot, 0, 1)), "anomaly_map": f"pred_maps/test/{fn}"}
+            maps = np.clip(np.nan_to_num(maps / tot, nan=0.0, posinf=1.0, neginf=0.0), 0, 1).astype(np.float16)
+            np.save(os.path.join(mdir, stem + ".npy"), maps)
+            sc = float(np.clip(np.nan_to_num(score / tot, nan=0.0), 0, 1))
+            predj[key] = {"anomaly_score": sc, "anomaly_map": f"pred_maps/test/{stem}.npy"}
         json.dump(predj, open(os.path.join(odir, "pred.json"), "w"))
         print(f"[{cls}] {os.path.basename(out)} done", flush=True)
 
