@@ -1,0 +1,17 @@
+# 大文件 / 模型权重（346MB，超 GitHub 限制；从 hf-mirror.com 下载）
+weights/
+*.safetensors
+*.bin
+*.npy
+*.npz
+*.pt
+
+# 本地 smoke 测试输出与缓存
+smoke_out/
+__pycache__/
+*.pyc
+
+# 临时远端调试脚本（HPC 运维用，不是方法的一部分）
+remote_*.sh
+submit_when_ready.sh
+push_weights.ps1
